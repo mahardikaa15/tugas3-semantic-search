@@ -1,5 +1,8 @@
+import html
 import json
 import os
+import re
+import time
 
 import numpy as np
 import pandas as pd
@@ -8,8 +11,80 @@ from sentence_transformers import SentenceTransformer
 
 NAMA_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 FOLDER = os.path.dirname(os.path.abspath(__file__))
+CONTOH = [
+    "pembalap motor juara dunia di Lombok",
+    "pesepak bola asing yang menjadi WNI",
+    "petenis putri Indonesia di turnamen internasional",
+    "klub Inggris terkena sanksi keuangan",
+    "Messi mengakhiri kariernya di timnas",
+]
+KOLOM = ["Precision@5", "Recall@5", "MRR", "MAP@5"]
+ASLI = {
+    "TF-IDF": [0.74, 0.7275, 0.9500, 0.8290],
+    "BM25": [0.78, 0.7751, 1.0000, 0.9147],
+    "Semantic": [0.54, 0.5827, 0.8083, 0.6167],
+    "Hybrid (RRF)": [0.76, 0.7597, 1.0000, 0.9027],
+}
+PARAFRASA = {
+    "TF-IDF": [0.44, 0.4741, 0.9333, 0.5263],
+    "BM25": [0.46, 0.5273, 0.8583, 0.5447],
+    "Semantic": [0.40, 0.4895, 0.6033, 0.4710],
+    "Hybrid (RRF)": [0.44, 0.5330, 0.7333, 0.5513],
+}
 
-st.set_page_config(page_title="Semantic Search Berita Olahraga", layout="centered")
+st.set_page_config(page_title="Dashboard Pencarian Berita Olahraga", page_icon="🔎", layout="wide")
+
+st.markdown(
+    """
+<style>
+.stApp {background: linear-gradient(160deg, #eef2ff 0%, #ecfeff 45%, #fdf2f8 100%);}
+header[data-testid="stHeader"] {background: transparent;}
+.block-container {max-width: 1100px; padding-top: 1.2rem;}
+.hero {background: linear-gradient(120deg, #4338ca 0%, #2563eb 50%, #0d9488 100%); color: #fff;
+       padding: 2.2rem 2rem; border-radius: 22px; box-shadow: 0 12px 30px rgba(37,99,235,.25);
+       position: relative; overflow: hidden;}
+.hero::after {content: ""; position: absolute; right: -60px; top: -60px; width: 240px; height: 240px;
+              border-radius: 50%; background: rgba(255,255,255,.12);}
+.hero h1 {color: #fff; font-size: 2.1rem; margin: 0 0 .5rem 0; padding: 0; line-height: 1.2;}
+.hero p {color: rgba(255,255,255,.92); margin: 0; font-size: 1.02rem; max-width: 640px;}
+.kpis {display: grid; grid-template-columns: repeat(4, 1fr); gap: .8rem; margin: 1rem 0 .4rem;}
+.kpi {background: rgba(255,255,255,.8); border: 1px solid rgba(255,255,255,.95); border-radius: 16px;
+      padding: .9rem 1.1rem; box-shadow: 0 4px 14px rgba(15,23,42,.06);}
+.kpi .v {font-size: 1.55rem; font-weight: 800; line-height: 1.2;
+         background: linear-gradient(90deg, #4338ca, #0d9488); -webkit-background-clip: text;
+         background-clip: text; color: transparent;}
+.kpi .l {color: #64748b; font-size: .8rem; margin-top: .1rem;}
+@media (max-width: 700px) {.kpis {grid-template-columns: repeat(2, 1fr);} .hero h1 {font-size: 1.6rem;}}
+div[data-baseweb="input"] {border-radius: 14px; background: #fff;}
+.stButton > button {border-radius: 999px; border: 1px solid #c7d2fe; background: rgba(255,255,255,.85);
+                    color: #3730a3; font-size: .82rem; padding: .25rem .6rem;}
+.stButton > button:hover {border-color: #2563eb; color: #fff; background: linear-gradient(90deg, #4338ca, #2563eb);}
+button[data-baseweb="tab"] {font-weight: 600;}
+.hasil-info {color: #475569; margin: .8rem 0 0;}
+.card {position: relative; overflow: hidden; background: rgba(255,255,255,.92); border: 1px solid #e2e8f0;
+       border-radius: 16px; padding: 1rem 1.3rem 1rem 1.6rem; margin-top: 1rem;
+       box-shadow: 0 6px 18px rgba(15,23,42,.07);}
+.card::before {content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px;
+               background: linear-gradient(180deg, #4338ca, #2563eb, #0d9488);}
+.head {display: flex; gap: .8rem; align-items: flex-start;}
+.rank {flex: none; width: 34px; height: 34px; border-radius: 50%; color: #fff; font-weight: 800;
+       background: linear-gradient(135deg, #4338ca, #0d9488); display: flex; align-items: center;
+       justify-content: center;}
+.title {font-weight: 700; font-size: 1.08rem; line-height: 1.35; color: #0f172a;}
+.meta {color: #64748b; font-size: .82rem; margin-top: .15rem;}
+.badge {margin-left: auto; flex: none; color: #fff; font-weight: 700; font-size: .85rem; border-radius: 999px;
+        padding: .2rem .8rem; background: linear-gradient(90deg, #2563eb, #0d9488);}
+.bar {background: #e2e8f0; border-radius: 999px; height: 7px; margin: .8rem 0 .5rem; overflow: hidden;}
+.fill {height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6366f1, #2563eb, #14b8a6);}
+.snip {color: #334155; font-size: .95rem; line-height: 1.65;}
+.snip mark {background: #fde68a; color: #0f172a; padding: 0 2px; border-radius: 3px;}
+.note {color: #64748b; font-size: .8rem; margin-top: 1.5rem; text-align: center;}
+.langkah {background: rgba(255,255,255,.85); border-radius: 14px; padding: .8rem 1.1rem; margin-top: .6rem;
+          border: 1px solid #e2e8f0; color: #334155;}
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource(show_spinner="Memuat model dan indeks dokumen...")
@@ -23,31 +98,133 @@ def siapkan():
     return df, SentenceTransformer(NAMA_MODEL), potongan, pemilik, E
 
 
-st.title("Pencarian berita olahraga")
-st.caption("Semantic Search: query dan dokumen diubah menjadi vektor, lalu dibandingkan dengan cosine similarity.")
+def sorot(teks, query):
+    aman = html.escape(teks)
+    kata = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+    if not kata:
+        return aman
+    pola = re.compile("(" + "|".join(map(re.escape, kata)) + ")", re.IGNORECASE)
+    return pola.sub(r"<mark>\1</mark>", aman)
+
+
+def pilih_contoh(teks):
+    st.session_state["q"] = teks
+
+
 df, model, potongan, pemilik, E = siapkan()
 
-query = st.text_input("Apa yang ingin Anda cari?", placeholder="contoh: pembalap motor juara dunia di Lombok")
-k = st.slider("Jumlah hasil", 5, 20, 5)
+st.markdown(
+    """
+<div class="hero">
+<h1>Dashboard Pencarian Berita Olahraga</h1>
+<p>Cari berita dengan kata-katamu sendiri. Sistem membandingkan makna query dengan isi berita menggunakan embedding dan cosine similarity, tidak harus memuat kata yang sama.</p>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+st.markdown(
+    f"""
+<div class="kpis">
+<div class="kpi"><div class="v">{len(df)}</div><div class="l">Berita ANTARA</div></div>
+<div class="kpi"><div class="v">{len(potongan)}</div><div class="l">Potongan teks terindeks</div></div>
+<div class="kpi"><div class="v">{E.shape[1]}</div><div class="l">Dimensi vektor</div></div>
+<div class="kpi"><div class="v">MiniLM-L12</div><div class="l">Model multibahasa</div></div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
 
-if query.strip():
-    skor = E @ model.encode([query], normalize_embeddings=True)[0]
-    terbaik = {}
-    for j in np.argsort(-skor):
-        terbaik.setdefault(int(pemilik[j]), int(j))
-        if len(terbaik) == k:
-            break
-    for rank, (i, j) in enumerate(terbaik.items(), 1):
-        d = df.iloc[i]
-        with st.container(border=True):
-            st.subheader(f"{rank}. {d['judul']}")
-            st.caption(f"ID {d['id']} | cosine similarity {skor[j]:.4f}")
-            st.write("Bagian yang paling mirip dengan query:")
-            st.text(potongan[j][len(d["judul"]) + 2:])
-            with st.expander("Baca teks lengkap"):
-                st.write(d["teks"])
-            if str(d["url"]).startswith("http"):
-                st.link_button("Buka sumber asli", d["url"])
-    st.caption("Sistem menghitung kedekatan representasi vektor, bukan memahami makna seperti manusia.")
-else:
-    st.info("Ketik query lalu tekan Enter.")
+with st.sidebar:
+    st.header("Pengaturan")
+    k = st.slider("Jumlah hasil", 5, 20, 5)
+    st.caption("Skor adalah cosine similarity antara vektor query dan vektor potongan dokumen.")
+
+tab_cari, tab_eval, tab_info = st.tabs(["Pencarian", "Hasil evaluasi", "Tentang sistem"])
+
+with tab_cari:
+    query = st.text_input("Apa yang ingin kamu cari?", key="q", placeholder="contoh: pembalap motor juara dunia di Lombok")
+    st.caption("Coba contoh:")
+    for kol, teks in zip(st.columns(len(CONTOH)), CONTOH):
+        kol.button(teks, on_click=pilih_contoh, args=(teks,), width="stretch")
+
+    if query.strip():
+        mulai = time.perf_counter()
+        skor = E @ model.encode([query], normalize_embeddings=True)[0]
+        terbaik = {}
+        for j in np.argsort(-skor):
+            terbaik.setdefault(int(pemilik[j]), int(j))
+            if len(terbaik) == k:
+                break
+        ms = (time.perf_counter() - mulai) * 1000
+        st.markdown(
+            f'<div class="hasil-info"><b>{len(terbaik)} hasil teratas</b> untuk “{html.escape(query)}” ({ms:.0f} ms)</div>',
+            unsafe_allow_html=True,
+        )
+        for rank, (i, j) in enumerate(terbaik.items(), 1):
+            d = df.iloc[i]
+            persen = max(0.0, min(1.0, float(skor[j]))) * 100
+            cuplikan = potongan[j][len(d["judul"]) + 2:]
+            st.markdown(
+                f"""
+<div class="card">
+<div class="head">
+<div class="rank">{rank}</div>
+<div><div class="title">{html.escape(d['judul'])}</div><div class="meta">ID {html.escape(str(d['id']))}</div></div>
+<div class="badge">{skor[j]:.4f}</div>
+</div>
+<div class="bar"><div class="fill" style="width:{persen:.0f}%"></div></div>
+<div class="snip">{sorot(cuplikan, query)}</div>
+</div>
+""",
+                unsafe_allow_html=True,
+            )
+            kiri, kanan = st.columns([4, 1])
+            with kiri:
+                with st.expander("Baca teks lengkap"):
+                    st.write(d["teks"])
+            with kanan:
+                if str(d["url"]).startswith("http"):
+                    st.link_button("Sumber asli", d["url"], width="stretch")
+        st.markdown(
+            '<div class="note">Sistem menghitung kedekatan representasi vektor, bukan memahami makna seperti manusia.</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.info("Ketik query atau pilih salah satu contoh di atas.")
+
+with tab_eval:
+    st.subheader("Perbandingan metode pada 10 query (K = 5)")
+    st.caption("Angka berasal dari eksperimen di notebook. Nilai terbaik per kolom diberi warna.")
+    kiri, kanan = st.columns(2)
+    for kol, judul, data in ((kiri, "Query asli", ASLI), (kanan, "Query parafrasa", PARAFRASA)):
+        with kol:
+            st.markdown(f"**{judul}**")
+            tabel = pd.DataFrame(data, index=KOLOM).T
+            st.dataframe(tabel.style.highlight_max(axis=0, color="#bfdbfe").format("{:.4f}"), width="stretch")
+    grafik = pd.DataFrame(
+        {"Query asli": {m: v[3] for m, v in ASLI.items()}, "Query parafrasa": {m: v[3] for m, v in PARAFRASA.items()}}
+    )
+    st.markdown("**MAP@5 per metode**")
+    st.bar_chart(grafik, color=["#2563eb", "#14b8a6"])
+    st.caption(
+        "Pada query asli BM25 terbaik. Pada query parafrasa semua metode menurun dan selisih Semantic terhadap BM25 mengecil. "
+        "Dengan 10 query, hasil ini belum dapat digeneralisasi."
+    )
+
+with tab_info:
+    st.subheader("Cara kerja")
+    langkah = [
+        "Berita dipecah menjadi potongan 60 kata, lalu setiap potongan diubah menjadi vektor 384 dimensi (dihitung sebelumnya).",
+        "Query pengguna diubah menjadi vektor dengan model yang sama.",
+        "Cosine similarity dihitung antara vektor query dan seluruh potongan.",
+        "Skor sebuah berita adalah skor potongan terbaiknya, lalu berita diurutkan dari skor tertinggi.",
+    ]
+    for n, teks in enumerate(langkah, 1):
+        st.markdown(f'<div class="langkah"><b>{n}.</b> {teks}</div>', unsafe_allow_html=True)
+    st.markdown(
+        f"""
+**Model:** `{NAMA_MODEL}`
+
+**Sumber data:** berita olahraga dan sepak bola dari ANTARA News untuk keperluan tugas kuliah Temu Kembali Informasi. Setiap hasil menautkan ke sumber asli.
+"""
+    )
